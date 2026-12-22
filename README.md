@@ -1,6 +1,3 @@
-
-
-
 # Custom FOC ESC
 
 A field-oriented-control motor controller designed from scratch: a 4-layer power board, STM32G474 firmware with cascaded current and speed loops, and an automated hardware-in-the-loop test bench that verifies the drive against written requirements.
@@ -14,11 +11,13 @@ https://github.com/user-attachments/assets/c9957159-f915-4ab0-a1e7-d9c9039c102c
 
 *First closed-loop FOC spin (Oct 2026); kept for sentimental value.*
 
-![FOC ESC 3D render](images/ESC_final_rev.png)
+![FOC ESC 3D render — 25 A revision (v3)](images/ESC_25A_render.png)
+
+*Latest board revision, redesigned for 25 A continuous phase current (see [25 A redesign](#25-a-redesign-capacitors-and-layout) below). The bench results further down were measured on the earlier revision — see the note under [Hardware](#hardware).*
 
 ## Highlights
 
-- **Hardware:** DRV8305 gate driver, AON7544 MOSFETs, 5 mΩ low-side shunts on all three phases, MT6701 magnetic encoder, 4-layer stackup with dedicated ground and power planes.
+- **Hardware:** DRV8305 gate driver, CSD16321Q5 MOSFETs, 2 mΩ low-side shunts on all three phases, MT6701 magnetic encoder, 4-layer stackup with dedicated ground and power planes.
 - **Firmware:** sensored FOC at 10.4 kHz on the STM32G474's high-resolution timer, min/max SVPWM, PI current loops with conditional-integration anti-windup, and an outer speed loop, and a learned cogging feedforward. Worst-case ISR load is about 50 % of the cycle budget.
 - **Verification:** one command runs every test on the hardware, identifies the motor (R, L, Kt, J), predicts each result from those parameters, and reports predicted vs measured with pass/fail per requirement.
 - **Safety:** host watchdog in the control ISR, latched E-stop, overcurrent and gate-driver fault trips.
@@ -74,8 +73,8 @@ https://github.com/user-attachments/assets/c9957159-f915-4ab0-a1e7-d9c9039c102c
  NUCLEO-G474RE                                        ESC board                    GM4108H motor
  ┌──────────────────────────────────────────┐        ┌─────────────────────┐
  │ HRTIM ── 3 x PWM (center-aligned) ───────┼──────▶ │ DRV8305 → 3 half-   │ ───▶ phases A/B/C
- │   └─ ADC trigger at PWM center           │        │ bridges (AON7544)   │
- │ ADC1 + DMA ◀── 3 shunt amplifiers ───────┼─────── │ 5 mΩ shunts, 40 V/V │
+ │   └─ ADC trigger at PWM center           │        │ bridges (CSD16321Q5)│
+ │ ADC1 + DMA ◀── 3 shunt amplifiers ───────┼─────── │ 2 mΩ shunts, 40 V/V │
  │ SPI3 (shared bus) ◀──────────────────────┼─────── │ DRV8305 config/stat │
  │                  ◀──────────────────────┼─────── │ MT6701 encoder (SSI)│ ◀── magnet on rotor
  │ foc_isr() @ 10.38 kHz                    │        └─────────────────────┘
@@ -112,8 +111,8 @@ Details: [bench/README.md](bench/README.md), wire protocol: [bench/PROTOCOL.md](
 | | |
 |---|---|
 | Gate driver | TI DRV8305, 3-PWM mode, SPI configuration, integrated current-sense amplifiers (40 V/V) |
-| Power stage | AON7544 N-channel MOSFETs, 3 half-bridges |
-| Current sensing | 5 mΩ low-side shunts on all three phases (±8 A sense range), sampled at PWM center |
+| Power stage | TI CSD16321Q5 N-channel MOSFETs (TDSON-8), 3 half-bridges |
+| Current sensing | 2 mΩ low-side shunts on all three phases, sampled at PWM center |
 | Position | MT6701 14-bit magnetic encoder over SSI, sharing one SPI bus with the DRV8305 |
 | Stackup | 4 layers: power stage, solid ground, PVDD plane, signals |
 | Power | 3S LiPo (12 V), XT60; 2 mm bullet connectors for swappable motor leads |
@@ -121,6 +120,25 @@ Details: [bench/README.md](bench/README.md), wire protocol: [bench/PROTOCOL.md](
 | Motor | GM4108H-120T gimbal motor, 11 pole pairs |
 
 KiCad projects are in `hardware/` and motor mounts in `mechanical/`.
+
+> **Note:** the table above and the photo at the top describe the latest board (`hardware/ESC_25A_redesign/`). The [test results](#test-results) further up were measured on the previous revision (`hardware/ESC_FINAL_rev/`: AON7544 MOSFETs, 5 mΩ shunts) and have not yet been repeated on the 25 A board.
+
+## 25 A redesign: capacitors and layout
+
+The board was reworked to raise the continuous phase current rating from the original design (sized around the 5 mΩ / ±8 A shunt range) to 25 A, without adding board layers or copper weight. The stackup is unchanged: 4 layers, 1 oz (0.035 mm) copper throughout. Everything below is a comparison between `hardware/ESC_FINAL_rev/` (original) and `hardware/ESC_25A_redesign/` (current).
+
+- **MOSFETs:** AON7544 (DFN-8, 3.3 × 3.3 mm) → **TI CSD16321Q5** (TDSON-8). The TDSON-8 package has a much larger exposed pad, and the part's R<sub>DS(on)</sub> is roughly 4-5× lower than the AON7544's, which keeps conduction losses and junction temperature in range at 25 A.
+- **Shunts:** 5 mΩ → **2 mΩ**, same 2512 package. At 25 A, a 5 mΩ shunt dissipates about 3.1 W; 2 mΩ cuts that to about 1.25 W and also keeps the current-sense amplifier from saturating at the higher current (sense range scales inversely with shunt value, so for the same 40 V/V gain the usable range grows from ±8 A to roughly ±20 A).
+- **Local decoupling:** the 10 µF/1206 ceramics bracketing each half-bridge went from 8 to **15** instances, giving each switch node more nearby high-frequency charge storage as switching current rises.
+- **Bulk capacitor:** the 100 µF input bulk cap kept its value but grew from a 6.3 × 5.9 mm can to an **8 × 10.5 mm** can — more ripple-current capability and lower ESR for the same capacitance, to absorb the larger switching-ripple current at 25 A without excess self-heating.
+- **Layout:** in the original board, the phase (SH/SL) and +12V/GND nets were poured as copper only on one outer layer plus one inner plane. In the 25 A board, those same nets are poured on **both** outer layers (top and bottom) and stitched together with vias — via count goes from 174 to 394 across the board. That roughly doubles the copper cross-section on the high-current paths using the same 4-layer, 1 oz stackup, instead of adding layers or heavier copper. The half-bridges themselves moved to the bottom side of the board, next to the phase connector, to shorten the high-current loop.
+
+<p>
+  <img src="images/ESC_25A_bottom.png" alt="25 A board, bottom side: CSD16321Q5 half-bridges next to the phase connector" width="49%">
+  <img src="docs/images/hardware/ESC_25A_schematic.png" alt="25 A schematic: half-bridges and bus capacitance" width="49%">
+</p>
+
+*Left: bottom side of the 25 A board, showing the CSD16321Q5 half-bridges (Q7-Q12) placed next to the phase connector. Right: schematic excerpt — the "Half Bridges" block (CSD16321Q5, 2 mΩ shunts) and the "Bus Capacitance" block (the expanded local decoupling bank).*
 
 ## Bring-up notes
 
@@ -140,4 +158,3 @@ Four wiring and configuration mistakes took most of the bring-up time:
 | `mechanical/` | Motor and encoder mounts (STEP) |
 | `bench/` | Automated test bench, requirements, reports |
 | `docs/` | Control math and figures |
-
